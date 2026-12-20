@@ -129,6 +129,18 @@ jobs:
           grep -n 'wanted\[\]' device/drivers/ShengUfs/RootLayout.h
           grep -n -E 'first_lba|last_lba|data_gib' device/board.toml
 
+      - name: Pre-fetch QcomIris sources with retry (guards transient 502)
+        run: |
+          for attempt in 1 2 3 4 5; do
+            if python3 device/drivers/QcomIris/tools/fetch-sources.py; then
+              echo "QcomIris fetch succeeded on attempt $attempt"
+              break
+            fi
+            echo "QcomIris fetch failed (attempt $attempt/5), retrying in 15s..."
+            [ "$attempt" -eq 5 ] && exit 1
+            sleep 15
+          done
+
       - name: Check out core sources
         uses: actions/checkout@v4
         with:
@@ -186,6 +198,7 @@ jobs:
             ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
             ${{ steps.cfg.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
+            device/drivers/QcomIris/deps
             device/.cache/firmware
 
       - name: Install build tools
@@ -327,4 +340,5 @@ jobs:
             ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
             ${{ steps.cfg.outputs.work_dir }}/runtime/data.dbr
             device/drivers/Ath12kWifi/deps
+            device/drivers/QcomIris/deps
             device/.cache/firmware
