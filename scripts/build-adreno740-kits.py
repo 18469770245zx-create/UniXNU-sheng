@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Add the GMU kit and firmware planner objects to the NativeAdreno archive."""
-import hashlib, json, subprocess, sys
+import hashlib, json, os, subprocess, sys
 from pathlib import Path
 from kernel_target import TRIPLE
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,13 +58,16 @@ for source in sources:
     objects.append(obj)
 # GMU and SQE firmware as strong definitions over NativeAdrenoFirmwareDefaults.cpp's weak empty ones. The bytes come
 # from the ignored local copies and must match the pins in scripts/data/adreno-inputs.json; nothing here enters Git.
-import hashlib
 pins = json.loads((ROOT / 'scripts/data/adreno-inputs.json').read_text())['firmware']['files']
 local = ROOT / '.cache/firmware/sheng-gpu'
 embedded = [('_native_adreno_firmware_image', 'qcom/gmu_gen70200.bin'),
             ('_native_adreno_sqe_firmware_image', 'qcom/a740_sqe.fw'),
             ('_native_adreno_zap_image', 'qcom/sm8550/sheng/a740_zap.mbn')]
-assembly = ['.section __DATA_CONST,__const']
+# On 24A446, __DATA_CONST runs into the first retained kext. These blobs and
+# their lengths have no pointers. XnuPrelink can place read-only __TEXT
+# sections in __NATIVE_RODATA while keeping the fixed kext addresses.
+segment = '__TEXT' if os.environ.get('UNIXNU_IPSW_BUILD') == '24A446' else '__DATA_CONST'
+assembly = [f'.section {segment},__const']
 for label, key in embedded:
     path = local / key
     blob = path.read_bytes() if path.is_file() else b''
