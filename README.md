@@ -106,6 +106,23 @@ Key options:
 Outputs are written under `<UniXNU>/out/sheng/<os_profile>/<config>/`:
 `boot/boot.img`, `boot/boot-<ram>gb.img`, `payload/payload.img`, `kernel/kernel.macho`, and `package.manifest.json`.
 
+## Replace macOS on the 80 GiB unixnu partition
+
+Use `.github/workflows/dualboot-unixnu.yml` with `mode=ipados27`,
+`root_storage=true`, `page_size=16k` and the tablet's RAM size. This mode
+requires an existing 80 GiB `unixnu` partition. It skips the partition helper
+and builds iPadOS 27.0.1 (24A446) with a fresh 58 GiB Data seed. The regular
+package workflow uses different storage settings.
+
+Back up both systems. Verify the live GPT against `board.toml` (4096-byte
+sectors, LBAs 43035392 through 64006911) and check that `unixnu` is separate
+from HyperOS `userdata`. Stop on any mismatch. Verify both SHA256SUMS files
+from the same run. The `unixnu-ipados27-80g.sparse.img` image replaces the
+entire `unixnu` partition, including macOS, its files and the old log.
+Never write this image to `userdata`. Keep the matching boot image and seed.
+Test with a temporary boot before changing a boot slot. This replacement
+path still needs hardware verification.
+
 ## Flashing
 
 1. Prepare the tablet partitions following the [dual-system partition guide](https://unixnu.com/porting/dual-system-partition).

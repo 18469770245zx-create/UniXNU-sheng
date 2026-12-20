@@ -1,12 +1,12 @@
-name: sheng macOS dualboot (unixnu 80GiB)
+name: sheng macOS / iPadOS dualboot (unixnu 80GiB)
 
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "What to build: f2fs-shrink (fast ~30s), macos (full ~1-2h), or all"
+        description: "ipados27 replaces macOS on unixnu. all = macos + f2fs-shrink"
         type: choice
-        options: ["all", "f2fs-shrink", "macos"]
+        options: ["all", "f2fs-shrink", "macos", "ipados27"]
         default: "all"
       page_size:
         description: "CPU page size (16k default 16K/4K hybrid; 4k optional)"
@@ -79,8 +79,8 @@ jobs:
             out/SHA256SUMS
           retention-days: 7
 
-  macos-dualboot:
-    if: inputs.mode == 'all' || inputs.mode == 'macos'
+  build-dualboot:
+    if: inputs.mode == 'all' || inputs.mode == 'macos' || inputs.mode == 'ipados27'
     runs-on: macos-26
     timeout-minutes: 360
     env:
@@ -88,46 +88,35 @@ jobs:
       HOMEBREW_NO_AUTO_UPDATE: 1
       GITHUB_TOKEN: ${{ github.token }}
       SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
-      SECRET_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+      TARGET_OS: ${{ inputs.mode == 'ipados27' && 'ipados27' || 'macos27' }}
     steps:
-      - name: Resolve build target and credentials
-        id: cfg
-        env:
-          PAGE_SIZE: ${{ inputs.page_size }}
-          INPUT_SEED: ${{ inputs.unique_chip_id }}
-        run: |
-          CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
-          DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
-          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
-          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
-            echo "unique_chip_id must be 8 hex digits, got '$SEED'" >&2
-            exit 1
-          fi
-          PW="${SECRET_PASSWORD:-password}"
-          if [ -z "$SECRET_PASSWORD" ]; then
-            echo "::warning::UNIXNU_LAB_PASSWORD secret not set; defaulting unixnu password to 'password'. Change it right after first login!"
-          fi
-          {
-            echo "cfg_dir=$CFG_DIR"
-            echo "defconfig=$DEFCONFIG"
-            echo "work_dir=UniXNU/out/sheng/macos-27.3-26C5035r/$CFG_DIR"
-          } >> "$GITHUB_OUTPUT"
-          {
-            echo "UNIXNU_UNIQUE_CHIP_ID=$SEED"
-            echo "UNIXNU_LAB_PASSWORD=$PW"
-          } >> "$GITHUB_ENV"
-
       - name: Check out device sources
         uses: actions/checkout@v4
         with:
           path: device
           submodules: recursive
 
-      - name: Patch ShengUfs to target dual-boot unixnu partition ONLY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Resolve build target and configure unixnu storage
+        id: cfg
+        env:
+          PAGE_SIZE: ${{ inputs.page_size }}
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
         run: |
-          python3 device/scripts/patch-dualboot-unixnu.py
-          grep -n 'wanted\[\]' device/drivers/ShengUfs/RootLayout.h
-          grep -n -E 'first_lba|last_lba|data_gib' device/board.toml
+          if [ "$TARGET_OS" = ipados27 ] && [ '${{ inputs.root_storage }}' != true ]; then
+            echo "::error::iPadOS replacement requires root_storage and a matching boot image"
+            exit 1
+          fi
+          python3 device/scripts/patch-dualboot-unixnu.py --os "$TARGET_OS" --page-size "$PAGE_SIZE" >> "$GITHUB_OUTPUT"
+          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo "unique_chip_id must be 8 hex digits, got '$SEED'" >&2
+            exit 1
+          fi
+          echo "UNIXNU_UNIQUE_CHIP_ID=$SEED" >> "$GITHUB_ENV"
 
       - name: Pre-fetch QcomIris sources with retry (guards transient 502)
         run: |
@@ -164,10 +153,6 @@ jobs:
           path: uefi-sheng
           submodules: false
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-
       - name: Select Xcode
         run: |
           XCODE_DEV=""
@@ -190,13 +175,13 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-macos27-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-macos27-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.cfg.outputs.work_dir }}/runtime/data.dbr
+            ${{ inputs.mode != 'ipados27' && format('{0}/runtime/data.dbr', steps.cfg.outputs.work_dir) || '' }}
             device/drivers/Ath12kWifi/deps
             device/drivers/QcomIris/deps
             device/.cache/firmware
@@ -239,24 +224,34 @@ jobs:
         working-directory: UniXNU
         env:
           DEFCONFIG: ${{ steps.cfg.outputs.defconfig }}
+          OS_ARG: ${{ steps.cfg.outputs.os_arg }}
           UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+          UNIXNU_LAB_PASSWORD: ${{ inputs.mode != 'ipados27' && secrets.UNIXNU_LAB_PASSWORD || '' }}
         run: |
-          ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
-          ./unixnu fetch --os macos-27
-          if [ '${{ inputs.root_storage }}' = true ]; then
-            python3 ../device/scripts/prepare-macos-install.py
-          else
-            python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+          if [ "$TARGET_OS" = macos27 ] && [ -z "$UNIXNU_LAB_PASSWORD" ]; then
+            echo "::warning::Using the public default password. Change it after first login."
+            export UNIXNU_LAB_PASSWORD=password
           fi
+          ./unixnu defconfig "$DEFCONFIG" -D ../device --os "$OS_ARG"
+          ./unixnu fetch -D ../device --os "$OS_ARG"
+          ./unixnu status -D ../device --os "$OS_ARG" --json > "$RUNNER_TEMP/sheng-status.json"
+          ./unixnu tree -D ../device --os "$OS_ARG"
+          args=(--os "$OS_ARG")
+          if [ '${{ inputs.root_storage }}' != true ]; then
+            args+=(--reuse-policies)
+          fi
+          python3 ../device/scripts/prepare-macos-install.py "${args[@]}"
 
-      - name: Build boot-12gb.img and kernel (unixnu partition target)
+      - name: Build boot images and kernel (unixnu partition target)
         id: build-images
         working-directory: device
         run: |
-          # Re-verify ShengUfs patch before compilation
-          grep -Fq 'static const char wanted[] = "unixnu";' drivers/ShengUfs/RootLayout.h
-          scripts/package.sh \
-            --os macos-27 \
+          grep -Fq 'static const char wanted[] = "unixnu";' "../${{ steps.cfg.outputs.work_dir }}/tree/drivers/ShengUfs/RootLayout.h"
+          args=(--os "${{ steps.cfg.outputs.os_arg }}")
+          if [ "$TARGET_OS" = ipados27 ]; then
+            args+=(--init-data)
+          fi
+          scripts/package.sh "${args[@]}" \
             --page-size "${{ inputs.page_size }}" \
             --ram "${{ inputs.ram }}" \
             --gpu-backend native \
@@ -267,18 +262,7 @@ jobs:
         if: inputs.root_storage
         working-directory: UniXNU
         run: |
-          python3 - <<'PY'
-          import subprocess, sys
-          sys.path.insert(0, 'scripts')
-          from unixnu.cli import parser
-          from unixnu.config import Context
-          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
-          objects = []
-          for window in ctx.board['userdata']['windows']:
-              name = window['name']
-              objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
-          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
-          PY
+          python3 ../device/scripts/build-dualboot-root.py --os "${{ steps.cfg.outputs.os_arg }}"
 
       - name: Stage boot and root artifacts
         env:
@@ -292,27 +276,31 @@ jobs:
           (cd artifacts-boot && shasum -a 256 * > SHA256SUMS)
           cat artifacts-boot/SHA256SUMS
 
-          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
+          if [ "$BUILD_ROOT_STORAGE" = true ]; then
             cp "$WORK_DIR/userdata/userdata-root.json" artifacts-root/unixnu-root.json
-            zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts-root/unixnu-root.img.zst
+            if [ "$TARGET_OS" = ipados27 ]; then
+              mv "$WORK_DIR/userdata/unixnu-ipados27-80g.sparse.img" artifacts-root/
+            else
+              zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts-root/unixnu-root.img.zst
+            fi
             ls -lh artifacts-root/
             (cd artifacts-root && shasum -a 256 * > SHA256SUMS)
             cat artifacts-root/SHA256SUMS
           fi
 
-      - name: Upload boot artifact (boot-12gb.img + data.dbr)
+      - name: Upload boot images and installation seed
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-unixnu-boot-${{ inputs.page_size }}-${{ inputs.ram }}
+          name: sheng-${{ env.TARGET_OS }}-unixnu-boot-${{ inputs.page_size }}-${{ inputs.ram }}
           path: artifacts-boot/
           compression-level: 0
           retention-days: 3
 
-      - name: Upload root image artifact (unixnu-root.img.zst)
+      - name: Upload unixnu root image
         if: inputs.root_storage
         uses: actions/upload-artifact@v4
         with:
-          name: sheng-macos27-unixnu-root-${{ inputs.page_size }}
+          name: sheng-${{ env.TARGET_OS }}-unixnu-root-${{ inputs.page_size }}
           path: artifacts-root/
           compression-level: 0
           retention-days: 3
@@ -333,12 +321,12 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-macos27-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             NativeMetal/target
             ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
-            ${{ steps.cfg.outputs.work_dir }}/runtime/data.dbr
+            ${{ inputs.mode != 'ipados27' && format('{0}/runtime/data.dbr', steps.cfg.outputs.work_dir) || '' }}
             device/drivers/Ath12kWifi/deps
             device/drivers/QcomIris/deps
             device/.cache/firmware
