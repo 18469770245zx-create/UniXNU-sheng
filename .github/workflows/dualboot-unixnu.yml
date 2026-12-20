@@ -89,6 +89,7 @@ jobs:
       GITHUB_TOKEN: ${{ github.token }}
       SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
       TARGET_OS: ${{ inputs.mode == 'ipados27' && 'ipados27' || 'macos27' }}
+      METAL_PATH: ${{ inputs.mode == 'ipados27' && 'UniXNU/drivers/NativeMetal' || 'NativeMetal' }}
     steps:
       - name: Check out device sources
         uses: actions/checkout@v4
@@ -134,11 +135,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: UniXNU/UniXNU
-          ref: main
+          # iPadOS uses this core's NativeMetal submodule (db624fa). Newer main uses macOS-only APIs.
+          ref: ${{ inputs.mode == 'ipados27' && 'c0748a38f5d55359f21074988a7ce71975b08cd9' || 'main' }}
           path: UniXNU
           submodules: recursive
 
       - name: Check out NativeMetal sources
+        if: inputs.mode != 'ipados27'
         uses: actions/checkout@v4
         with:
           repository: UniXNU/NativeMetal
@@ -179,7 +182,7 @@ jobs:
           restore-keys: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-
           path: |
             UniXNU/out/feeds
-            NativeMetal/target
+            ${{ env.METAL_PATH }}/target
             ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
             ${{ inputs.mode != 'ipados27' && format('{0}/runtime/data.dbr', steps.cfg.outputs.work_dir) || '' }}
             device/drivers/Ath12kWifi/deps
@@ -203,15 +206,16 @@ jobs:
           done
           ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
           echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
-          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
-          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          git -C "$METAL_PATH" log -1 --format='NativeMetal %H'
+          echo "NATIVE_METAL_DIR=$GITHUB_WORKSPACE/$METAL_PATH" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$GITHUB_WORKSPACE/$METAL_PATH" >> "$GITHUB_ENV"
 
           RUST_CHANNEL="stable"
-          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
-            PARSED=$(python3 - <<'PY'
-          import tomllib
+          if [ -f "$METAL_PATH/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - "$METAL_PATH/rust-toolchain.toml" <<'PY'
+          import sys, tomllib
           from pathlib import Path
-          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          tc = tomllib.loads(Path(sys.argv[1]).read_text()).get('toolchain', {})
           print(tc.get('channel', 'stable'))
           PY
             )
@@ -324,7 +328,7 @@ jobs:
           key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
-            NativeMetal/target
+            ${{ env.METAL_PATH }}/target
             ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
             ${{ inputs.mode != 'ipados27' && format('{0}/runtime/data.dbr', steps.cfg.outputs.work_dir) || '' }}
             device/drivers/Ath12kWifi/deps
