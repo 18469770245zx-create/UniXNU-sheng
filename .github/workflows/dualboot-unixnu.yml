@@ -52,6 +52,17 @@ jobs:
 
       - name: Compile static AArch64 f2fs-shrink helper
         run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('UniXNU/scripts/dual_sys/f2fs-shrink.c')
+          src = p.read_text(encoding='utf-8')
+          old = 'if (memcmp(s, t, 3072) ||'
+          # Ignore only f2fs_super_block.version[256] (bytes 1668..1923), which Linux updates
+          # in SB0 when recovery kernel version differs from Android kernel version.
+          new = 'if (memcmp(s, t, 1668) || memcmp(s + 1924, t + 1924, 3072 - 1924) ||'
+          assert src.count(old) == 1, 'unexpected f2fs-shrink.c super_blocks check'
+          p.write_text(src.replace(old, new, 1), encoding='utf-8', newline='\n')
+          PY
           mkdir -p out
           aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
             UniXNU/scripts/dual_sys/f2fs-shrink.c -o out/f2fs-shrink
