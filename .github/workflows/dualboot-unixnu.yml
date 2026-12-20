@@ -1,0 +1,319 @@
+name: sheng macOS dualboot (unixnu 80GiB)
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to build: f2fs-shrink (fast ~30s), macos (full ~1-2h), or all"
+        type: choice
+        options: ["all", "f2fs-shrink", "macos"]
+        default: "all"
+      page_size:
+        description: "CPU page size (16k default 16K/4K hybrid; 4k optional)"
+        type: choice
+        options: ["16k", "4k"]
+        default: "16k"
+      ram:
+        description: "UEFI RAM memory-map target (12gb for 12+256 Xiaomi Pad 6S Pro)"
+        type: choice
+        options: ["12gb", "8gb", "16gb", "all"]
+        default: "12gb"
+      root_storage:
+        description: "Build and upload the unixnu root image (required for first install)"
+        type: boolean
+        default: true
+      unique_chip_id:
+        description: "Optional 8-hex-digit platform seed (empty: secret or 00000001)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  f2fs-shrink:
+    if: inputs.mode == 'all' || inputs.mode == 'f2fs-shrink'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out UniXNU dual_sys helper source
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          sparse-checkout: |
+            scripts/dual_sys
+          path: UniXNU
+
+      - name: Install AArch64 cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu file
+
+      - name: Compile static AArch64 f2fs-shrink helper
+        run: |
+          mkdir -p out
+          aarch64-linux-gnu-gcc -static -O2 -Wall -Wextra -Werror \
+            UniXNU/scripts/dual_sys/f2fs-shrink.c -o out/f2fs-shrink
+          file out/f2fs-shrink
+          sha256sum out/f2fs-shrink > out/SHA256SUMS
+          cat out/SHA256SUMS
+
+      - name: Upload f2fs-shrink artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: f2fs-shrink-aarch64
+          path: |
+            out/f2fs-shrink
+            out/SHA256SUMS
+          retention-days: 7
+
+  macos-dualboot:
+    if: inputs.mode == 'all' || inputs.mode == 'macos'
+    runs-on: macos-26
+    timeout-minutes: 360
+    env:
+      UNIXNU_IPSW_JOBS: 16
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      GITHUB_TOKEN: ${{ github.token }}
+      SECRET_SEED: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+      SECRET_PASSWORD: ${{ secrets.UNIXNU_LAB_PASSWORD }}
+    steps:
+      - name: Resolve build target and credentials
+        id: cfg
+        env:
+          PAGE_SIZE: ${{ inputs.page_size }}
+          INPUT_SEED: ${{ inputs.unique_chip_id }}
+        run: |
+          CFG_DIR=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k" || echo "sheng_macos")
+          DEFCONFIG=$([ "$PAGE_SIZE" = "4k" ] && echo "sheng_macos_4k_defconfig" || echo "sheng_macos_defconfig")
+          SEED="${INPUT_SEED:-${SECRET_SEED:-00000001}}"
+          if ! [[ "$SEED" =~ ^[0-9a-fA-F]{8}$ ]]; then
+            echo "unique_chip_id must be 8 hex digits, got '$SEED'" >&2
+            exit 1
+          fi
+          PW="${SECRET_PASSWORD:-password}"
+          if [ -z "$SECRET_PASSWORD" ]; then
+            echo "::warning::UNIXNU_LAB_PASSWORD secret not set; defaulting unixnu password to 'password'. Change it right after first login!"
+          fi
+          {
+            echo "cfg_dir=$CFG_DIR"
+            echo "defconfig=$DEFCONFIG"
+            echo "work_dir=UniXNU/out/sheng/macos-27.3-26C5035r/$CFG_DIR"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "UNIXNU_UNIQUE_CHIP_ID=$SEED"
+            echo "UNIXNU_LAB_PASSWORD=$PW"
+          } >> "$GITHUB_ENV"
+
+      - name: Check out device sources
+        uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - name: Patch ShengUfs to target dual-boot unixnu partition ONLY
+        run: |
+          python3 device/scripts/patch-dualboot-unixnu.py
+          grep -n 'wanted\[\]' device/drivers/ShengUfs/RootLayout.h
+          grep -n -E 'first_lba|last_lba|data_gib' device/board.toml
+
+      - name: Check out core sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: UniXNU
+          submodules: recursive
+
+      - name: Check out NativeMetal sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/NativeMetal
+          ref: main
+          path: NativeMetal
+
+      - name: Check out firmware sources
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/uefi-sheng
+          ref: 39e7a6ea91b80941cdf9e1dafaad7264909c2d06
+          path: uefi-sheng
+          submodules: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+
+      - name: Select Xcode
+        run: |
+          XCODE_DEV=""
+          if [ -d "/Applications/Xcode_26.6.app/Contents/Developer" ]; then
+            XCODE_DEV="/Applications/Xcode_26.6.app/Contents/Developer"
+          else
+            LATEST_26=$(ls -d /Applications/Xcode_26.*.app 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$LATEST_26" ] && [ -d "$LATEST_26/Contents/Developer" ]; then
+              XCODE_DEV="$LATEST_26/Contents/Developer"
+            elif [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+              XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
+            fi
+          fi
+          [ -n "$XCODE_DEV" ] || { echo "No usable Xcode installation found under /Applications" >&2; exit 1; }
+          echo "DEVELOPER_DIR=$XCODE_DEV" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$XCODE_DEV" xcodebuild -version
+          DEVELOPER_DIR="$XCODE_DEV" xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Restore build inputs
+        id: build-cache
+        uses: actions/cache/restore@v4
+        with:
+          key: sheng-macos27-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: sheng-macos27-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-
+          path: |
+            UniXNU/out/feeds
+            NativeMetal/target
+            ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
+            ${{ steps.cfg.outputs.work_dir }}/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware
+
+      - name: Install build tools
+        run: |
+          brew install dtc llvm lld cmake mtools ninja bison pkgconf rustup unifdef openssl@3 zstd blacktop/tap/ipsw glslang
+          LLVM_PREFIX=$(brew --prefix llvm)
+          LLD_PREFIX=$(brew --prefix lld)
+          BISON_PREFIX=$(brew --prefix bison)
+          {
+            echo "$HOME/.cargo/bin"
+            echo "$BISON_PREFIX/bin"
+          } >> "$GITHUB_PATH"
+          TOOLCHAIN_DIR="$(pwd)/uefi-toolchain"
+          mkdir -p "$TOOLCHAIN_DIR"
+          for name in clang llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            ln -sf "$LLVM_PREFIX/bin/$name" "$TOOLCHAIN_DIR/$name"
+          done
+          ln -sf "$LLD_PREFIX/bin/lld-link" "$TOOLCHAIN_DIR/lld-link"
+          echo "CLANG_BIN=$TOOLCHAIN_DIR/" >> "$GITHUB_ENV"
+          echo "NATIVE_METAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+          echo "UNIXNU_NATIVEMETAL_DIR=$(pwd)/NativeMetal" >> "$GITHUB_ENV"
+
+          RUST_CHANNEL="stable"
+          if [ -f "NativeMetal/rust-toolchain.toml" ]; then
+            PARSED=$(python3 - <<'PY'
+          import tomllib
+          from pathlib import Path
+          tc = tomllib.loads(Path('NativeMetal/rust-toolchain.toml').read_text()).get('toolchain', {})
+          print(tc.get('channel', 'stable'))
+          PY
+            )
+            [ -n "$PARSED" ] && RUST_CHANNEL="$PARSED"
+          fi
+          rustup toolchain install "$RUST_CHANNEL" --profile minimal --component rust-src
+          rustup default "$RUST_CHANNEL"
+
+      - name: Prepare installation (58 GiB Data seed & signed root policies)
+        working-directory: UniXNU
+        env:
+          DEFCONFIG: ${{ steps.cfg.outputs.defconfig }}
+          UNIXNU_ROOT: ${{ github.workspace }}/UniXNU
+        run: |
+          ./unixnu defconfig "$DEFCONFIG" -D ../device --os macos-27
+          ./unixnu fetch --os macos-27
+          if [ '${{ inputs.root_storage }}' = true ]; then
+            python3 ../device/scripts/prepare-macos-install.py
+          else
+            python3 ../device/scripts/prepare-macos-install.py --reuse-policies
+          fi
+
+      - name: Build boot-12gb.img and kernel (unixnu partition target)
+        id: build-images
+        working-directory: device
+        run: |
+          # Re-verify ShengUfs patch before compilation
+          grep -Fq 'static const char wanted[] = "unixnu";' drivers/ShengUfs/RootLayout.h
+          scripts/package.sh \
+            --os macos-27 \
+            --page-size "${{ inputs.page_size }}" \
+            --ram "${{ inputs.ram }}" \
+            --gpu-backend native \
+            --unixnu ../UniXNU \
+            --uefi ../uefi-sheng
+
+      - name: Build 80 GiB unixnu root storage image
+        if: inputs.root_storage
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys
+          sys.path.insert(0, 'scripts')
+          from unixnu.cli import parser
+          from unixnu.config import Context
+          ctx = Context(parser().parse_args(['build', 'userdata', '-D', '../device', '--os', 'macos-27']))
+          objects = []
+          for window in ctx.board['userdata']['windows']:
+              name = window['name']
+              objects += ['--object', f'{name}.vroot={ctx.tree}/build/verified-root-{name}/hashes.bin']
+          subprocess.run(['./unixnu', 'build', 'userdata', '--os', 'macos-27', *objects], check=True)
+          PY
+
+      - name: Stage boot and root artifacts
+        env:
+          BUILD_ROOT_STORAGE: ${{ inputs.root_storage }}
+          WORK_DIR: ${{ steps.cfg.outputs.work_dir }}
+        run: |
+          mkdir -p artifacts-boot artifacts-root
+          cp "$WORK_DIR"/boot/boot*.img "$WORK_DIR/payload/payload.img" "$WORK_DIR/kernel/kernel.macho" "$WORK_DIR/package.manifest.json" artifacts-boot/
+          [ -f "$WORK_DIR/runtime/data.dbr" ] && cp "$WORK_DIR/runtime/data.dbr" artifacts-boot/
+          ls -lh artifacts-boot/
+          (cd artifacts-boot && shasum -a 256 * > SHA256SUMS)
+          cat artifacts-boot/SHA256SUMS
+
+          if [ "$BUILD_ROOT_STORAGE" = true ] && [ -f "$WORK_DIR/userdata/userdata-root.img" ]; then
+            cp "$WORK_DIR/userdata/userdata-root.json" artifacts-root/unixnu-root.json
+            zstd -T0 -3 --sparse "$WORK_DIR/userdata/userdata-root.img" -o artifacts-root/unixnu-root.img.zst
+            ls -lh artifacts-root/
+            (cd artifacts-root && shasum -a 256 * > SHA256SUMS)
+            cat artifacts-root/SHA256SUMS
+          fi
+
+      - name: Upload boot artifact (boot-12gb.img + data.dbr)
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-macos27-unixnu-boot-${{ inputs.page_size }}-${{ inputs.ram }}
+          path: artifacts-boot/
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload root image artifact (unixnu-root.img.zst)
+        if: inputs.root_storage
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheng-macos27-unixnu-root-${{ inputs.page_size }}
+          path: artifacts-root/
+          compression-level: 0
+          retention-days: 3
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-dualboot-${{ inputs.page_size }}
+          path: |
+            UniXNU/out/sheng/*/*/logs/*.log
+            UniXNU/out/sheng/*/*/tree/build/native-metal/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.log
+            UniXNU/out/sheng/*/*/tree/build/sheng-source-storage/*.command.json
+          retention-days: 1
+
+      - name: Save build inputs cache
+        if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: sheng-macos27-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          path: |
+            UniXNU/out/feeds
+            NativeMetal/target
+            ${{ steps.cfg.outputs.work_dir }}/tree/build/native-metal
+            ${{ steps.cfg.outputs.work_dir }}/runtime/data.dbr
+            device/drivers/Ath12kWifi/deps
+            device/.cache/firmware

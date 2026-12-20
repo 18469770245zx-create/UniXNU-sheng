@@ -14,8 +14,9 @@
 
 
 ["userdata"]
-"first_lba" = 3094592
-"last_lba" = 64007162
+# Dual-boot unixnu partition (80.000 GiB carved from tail of 256 GB userdata, preserving HyperOS).
+"first_lba" = 43035392
+"last_lba" = 64006911
 "lba_bytes" = 4096
 
 
@@ -361,9 +362,8 @@ ramdisk_max_bytes = 199229440
 # The macOS seed keeps the Data template's owners, so it is made as root (runtime.py prints the command).
 "data_seed_tool" = "scripts/make-macos-data-seed.py"
 "skip_setup" = true
-# The persistent Data store sits below the 1 GiB log reserve at the end of userdata and must clear the root image
-# (16.4 GiB with OS, SystemOS, App and their .vroot tables). 215 GiB overlapped it by 36 MiB; 210 GiB leaves 5 GiB.
-"data_gib" = 210
+# Dual-boot 80 GiB unixnu partition: ~16.4 GiB root image + 1 GiB log reserve + 58 GiB Data (~4.6 GiB headroom).
+"data_gib" = 58
 # The owner apfs_boot_util for the read-only root container (launchd mount-phase-1/2), with apfs-boot-shim=1.
 "boot_shims" = true
 # Mode B Stock Dolby DAP + CS35L43 HALO DSP audio server plug-in in /Library/Audio/Plug-Ins/HAL (Library/ files of addon).
