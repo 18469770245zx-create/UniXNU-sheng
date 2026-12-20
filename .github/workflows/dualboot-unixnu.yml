@@ -8,6 +8,11 @@ on:
         type: choice
         options: ["all", "f2fs-shrink", "macos", "ipados27"]
         default: "all"
+      build_host:
+        description: "macOS runner for cross-compilation"
+        type: choice
+        options: ["macos-26", "macos-26-intel"]
+        default: "macos-26"
       page_size:
         description: "CPU page size (16k default 16K/4K hybrid; 4k optional)"
         type: choice
@@ -81,7 +86,7 @@ jobs:
 
   build-dualboot:
     if: inputs.mode == 'all' || inputs.mode == 'macos' || inputs.mode == 'ipados27'
-    runs-on: macos-26
+    runs-on: ${{ inputs.build_host == 'macos-26-intel' && 'macos-26-intel' || 'macos-26' }}
     timeout-minutes: 360
     env:
       UNIXNU_IPSW_JOBS: 16
@@ -182,8 +187,8 @@ jobs:
         id: build-cache
         uses: actions/cache/restore@v4
         with:
-          key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
-          restore-keys: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-
+          key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ runner.arch }}-
           path: |
             UniXNU/out/feeds
             ${{ env.METAL_PATH }}/target
@@ -329,7 +334,7 @@ jobs:
         if: always() && steps.build-images.outcome == 'success' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
-          key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ github.run_id }}
+          key: sheng-${{ env.TARGET_OS }}-dualboot-80g-v1-${{ inputs.page_size }}-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
           path: |
             UniXNU/out/feeds
             ${{ env.METAL_PATH }}/target
