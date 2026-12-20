@@ -33,7 +33,9 @@ void sheng_ext_vblank_enable(bool on) __attribute__((weak_import));
 uint32_t sheng_ext_vblank_count(void) __attribute__((weak_import));
 uint32_t sheng_ext_underrun_count(void) __attribute__((weak_import));
 bool sheng_display_standby_wait_awake(void) __attribute__((weak_import));
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
 void sheng_ext_display_stats(uint32_t out[12]) __attribute__((weak_import));
+#endif
 }
 
 namespace {
@@ -1654,6 +1656,7 @@ size_t sheng_dp_format_report(char *out, size_t capacity) {
         if (&sheng_ext_underrun_count) snap.ext_underruns = sheng_ext_underrun_count();
     }
     size_t pos = sheng_dp_format_status(out, capacity, &snap);
+#if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
     if (&sheng_ext_display_stats && pos + 1u < capacity) {
         uint32_t e[12] = {};
         sheng_ext_display_stats(e);
@@ -1664,6 +1667,7 @@ size_t sheng_dp_format_report(char *out, size_t capacity) {
             if (n > 0) pos = (static_cast<size_t>(n) < capacity - pos) ? pos + static_cast<size_t>(n) : capacity - 1u;
         }
     }
+#endif
     return pos;
 }
 

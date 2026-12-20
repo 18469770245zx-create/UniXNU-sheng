@@ -85,7 +85,23 @@ for marker in ('sheng_dp_probe', 'sheng_external_display_static_init', 'sheng_ex
     if marker not in ldp_src:
         raise SystemExit(f'FAIL: LegacyDisplayProbe.cpp missing {marker!r}')
 
-# Verify Phase 3 DPU 9.0, INTF_0 IRQ, ShengExternalDisplay, and SMMU 8-slot invariants.
+# Exercise the target guards without requiring kernel headers on the host.
+# The iPadOS archive omits ShengExternalDisplay even when dp=3 is requested.
+for target in ('IOS', 'OSX'):
+    source = '\n'.join(line for line in (ldp_src + '\n' + dp_src).splitlines()
+                       if not line.lstrip().startswith('#include'))
+    source = '#ifndef __has_feature\n#define __has_feature(x) 0\n#endif\n' + source
+    rendered = subprocess.run(['c++', '-E', '-P', '-x', 'c++', f'-DXNU_TARGET_OS_{target}=1', '-'],
+                              input=source, text=True, capture_output=True, check=True).stdout
+    for marker in ('__GLOBAL__sub_I_ShengExternalDisplay.cpp', 'sheng_external_display_allocate',
+                   'sheng_ext_display_attach', 'sheng_ext_display_stats'):
+        if (marker in rendered) != (target == 'OSX'):
+            raise SystemExit(f'FAIL: unexpected {marker} selection for {target}')
+    for marker in ('native_legacy_display_allocate()', 'sheng_dp_probe()', 'sheng_dp_format_status('):
+        if marker not in rendered:
+            raise SystemExit(f'FAIL: missing shared display path {marker} for {target}')
+
+# Verify Phase 3 DPU 9.0, INTF_0 IRQ, ShengExternalDisplay, and SMMU slot invariants.
 for marker in (
     'SHENG_DPU_CTL1',
     'SHENG_DPU_DMA4',
@@ -165,8 +181,9 @@ for marker in ('ShengExternalDisplay.cpp', '__ZTV20ShengExternalDisplay', '__GLO
 ufs_path = ROOT / 'drivers/ShengUfs/NativeUfs.cpp'
 if ufs_path.is_file():
     ufs_src = ufs_path.read_text()
-    if 'kDpuSlots = 8' not in ufs_src:
-        raise SystemExit('FAIL: ShengUfs NativeUfs.cpp missing kDpuSlots = 8')
+    smmu_src = ufs_path.with_name('SmmuTakeover.h').read_text()
+    if 'kDpuSlots = kDpuSmmuSlots' not in ufs_src or 'kDpuSmmuSlots = 16U' not in smmu_src:
+        raise SystemExit('FAIL: ShengUfs must use the 16 DPU slots defined in SmmuTakeover.h')
 
 bde_src = (PACKAGE / 'BootDiagExport.c').read_text()
 for marker in ('unixnu_dp_status', 'unixnu_dp_ctrl', 'd_dp_status[] BDE_DC', 'd_dp_ctrl[] BDE_DC'):
